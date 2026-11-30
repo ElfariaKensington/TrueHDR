@@ -11,9 +11,11 @@ Instead of applying SDR contrast/saturation CSS filters, **TrueHDR** intercepts 
    - **White-Screen Guard**: Automatically attenuates peak EDR boost on bright full-screen slides/pages so text and white backgrounds stay comfortable.
    - **Native HDR Auto-Bypass**: Detects native PQ/HLG video frames via `VideoFrame.colorSpace.transfer` (and pixel peaks `> 1.03`) and passes them through untouched.
 2. **AI Super-Resolution (`extension/sr-runtime.js`, `extension/sr-models.js`)**:
-   - A small CNN runs per frame in WebGPU compute shaders (Safari's WebGPU runs on Metal; f16 when `shader-f16` is available), upscaling 2× per pass up to your display's **native resolution**. MetalFX cannot reach Safari's video frames, so this follows the per-frame ML video SR approach.
-   - Models are trained on YouTube-like compression damage (blocking, banding, softened detail) and reconstruct luma; colour is carried by a matched bicubic path.
-   - Options: **Fast** / **Quality** model tier, **Live action** / **Animation** content, plus optional **Extra Sharpening** on top of the AI output.
+   - **u4k-net**, a custom temporal x6 CNN (current + previous frame) in WebGPU compute shaders, turns ~360p sources
+     into 3840×2160. It was trained on real YouTube pairs (the AV1 360p stream against the same video's 2160p stream),
+     with an adversarial texture stage and a loss that prevents sub-pixel grid artifacts.
+   - **Quality** adds a 4K-resolution refinement stage (~25 ms/frame on M1 Pro); **Fast** skips it (~15 ms).
+     Larger sources use the spatial EASU/RCAS path. Contract: `docs/SR_SPEC.md`; training: `training/README.md`.
 3. **YouTube & Web Player Integration**:
    - Attaches seamlessly inside `.html5-video-container` (below player controls, subtitles, and menus) and automatically tracks Theater Mode, Fullscreen, Shorts, and `object-fit` letterboxing.
    - Only renders when new video frames arrive (`requestVideoFrameCallback`), using `0%` GPU when paused.

@@ -63,7 +63,7 @@ for (const [name, code] of Object.entries(api.SHADER_SOURCES)) {
 console.log('--- dev SR stub');
 await import('./sr-stub.js');
 try {
-  const inst = await globalThis.__TRUEHDR_SR__.create(device, { modelId: 'tsr-live-quality', useF16: false });
+  const inst = await globalThis.__TRUEHDR_SR__.create(device, { modelId: 'u4k-quality', useF16: false });
   inst.destroy();
   console.log('OK   sr-stub pipeline');
 } catch (e) {

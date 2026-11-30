@@ -12,7 +12,6 @@ const DEFAULT_SETTINGS = {
   shadowDepth: 0.14,
   aplGuard: 0.45,
   upscaleQuality: 'quality',
-  upscaleContent: 'live',
   upscaleSharpness: 0.50,
   bypassNativeHdr: true,
   imagesEnabled: false,
@@ -33,7 +32,6 @@ function migrateSettings(raw) {
   // Sharpness is now an optional post-sharpen on top of AI SR: old default 0.55 -> 0.25.
   if (legacy && raw && raw.upscaleSharpness === 0.55) merged.upscaleSharpness = 0.25;
   if (merged.upscaleQuality !== 'fast' && merged.upscaleQuality !== 'quality') merged.upscaleQuality = DEFAULT_SETTINGS.upscaleQuality;
-  if (merged.upscaleContent !== 'live' && merged.upscaleContent !== 'anime') merged.upscaleContent = DEFAULT_SETTINGS.upscaleContent;
   merged.settingsVersion = DEFAULT_SETTINGS.settingsVersion;
   return merged;
 }
@@ -112,9 +110,6 @@ function renderUI() {
 
   for (const btn of document.querySelectorAll('.upscale-btn[data-quality]')) {
     btn.classList.toggle('active', btn.dataset.quality === settings.upscaleQuality);
-  }
-  for (const btn of document.querySelectorAll('.upscale-btn[data-content]')) {
-    btn.classList.toggle('active', btn.dataset.content === settings.upscaleContent);
   }
 
   const sharp = settings.upscaleSharpness ?? DEFAULT_SETTINGS.upscaleSharpness;
@@ -392,7 +387,6 @@ async function init() {
   for (const btn of document.querySelectorAll('.upscale-btn')) {
     btn.addEventListener('click', () => {
       if (btn.dataset.quality) settings.upscaleQuality = btn.dataset.quality;
-      if (btn.dataset.content) settings.upscaleContent = btn.dataset.content;
       settings.upscaleEnabled = true;
       renderUI();
       saveSettings(true);

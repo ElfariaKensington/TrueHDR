@@ -37,13 +37,14 @@
     }
   `;
 
-  const MODELS = ['live', 'anime'].flatMap((content) => ['fast', 'quality'].map((tier) => ({
-    id: `tsr-${content}-${tier}`,
-    label: `STUB bicubic (${content} · ${tier})`,
-    content,
+  const MODELS = ['fast', 'quality'].map((tier) => ({
+    id: `u4k-${tier}`,
+    label: `STUB bicubic (${tier})`,
+    content: 'any',
     tier,
+    scale: 2,
     macsPerPixel: 0
-  })));
+  }));
 
   const pipelines = new WeakMap(); // device -> pipeline
 
@@ -61,7 +62,7 @@
   }
 
   globalThis.__TRUEHDR_SR__ = {
-    version: 1,
+    version: 2,
     stub: true,
     listModels() {
       return MODELS.map((m) => ({ ...m }));

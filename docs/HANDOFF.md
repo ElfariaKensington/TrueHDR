@@ -1,5 +1,9 @@
 # Handoff — AI upscaler + low-power HDR rework (updated 2026-11-17 03:50)
 
+**2026-11-30:** the SR stack was replaced by u4k-net (x6, temporal, trained on real YouTube 360p/2160p pairs). Old
+DIV2K/luma models, `training/` and `dev/sr` are gone; contract in `docs/SR_SPEC.md`, training in `training/README.md`.
+The table below describes the previous SR models.
+
 Baseline commit `05cd1c3`; this work is committed on top. Upscaler contract: `docs/SR_SPEC.md`.
 HDR uses no ML (shader pipeline only). The neural net is used only for upscaling.
 

@@ -12,7 +12,6 @@ const DEFAULT_SETTINGS = {
   shadowDepth: 0.14,
   aplGuard: 0.45,
   upscaleQuality: 'quality',
-  upscaleContent: 'live',
   upscaleSharpness: 0.50,
   bypassNativeHdr: true,
   imagesEnabled: false,
@@ -33,7 +32,6 @@ function migrateSettings(raw) {
   // Sharpness is now an optional post-sharpen on top of AI SR: old default 0.55 -> 0.25.
   if (legacy && raw && raw.upscaleSharpness === 0.55) merged.upscaleSharpness = 0.25;
   if (merged.upscaleQuality !== 'fast' && merged.upscaleQuality !== 'quality') merged.upscaleQuality = DEFAULT_SETTINGS.upscaleQuality;
-  if (merged.upscaleContent !== 'live' && merged.upscaleContent !== 'anime') merged.upscaleContent = DEFAULT_SETTINGS.upscaleContent;
   merged.settingsVersion = DEFAULT_SETTINGS.settingsVersion;
   return merged;
 }

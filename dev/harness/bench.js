@@ -12,7 +12,7 @@ if (!device.features.has('timestamp-query')) console.warn('timestamp-query unava
 const oldR = await OldRenderer.create(device, rev);
 const newP = await NewPipeline.create(device);
 await import('./sr-stub.js');
-const srStub = await globalThis.__TRUEHDR_SR__.create(device, { modelId: 'tsr-live-quality', useF16: device.features.has('shader-f16') });
+const srStub = await globalThis.__TRUEHDR_SR__.create(device, { modelId: 'u4k-quality', useF16: device.features.has('shader-f16') });
 
 const S = { ...PRESETS.vivid, upscaleSharpness: 0.25 };
 // GPU ms/frame: K frames encoded into one command buffer, timestamps at the first pass begin and
