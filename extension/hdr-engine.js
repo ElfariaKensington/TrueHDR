@@ -1289,7 +1289,6 @@
     shadowDepth: 0.14,
     aplGuard: 0.45,
     upscaleQuality: 'quality', // 'fast' | 'quality'
-    upscaleContent: 'live',    // 'live' | 'anime'
     upscaleSharpness: 0.50,    // 0.0 .. 1.0
     bypassNativeHdr: true,
     imagesEnabled: false,      // also HDR-ify <img> (photos, GIFs, animated WebP/PNG)
@@ -1302,7 +1301,7 @@
   };
 
   const SR_TIERS = ['quality', 'fast', 'spatial'];
-  const SR_BUDGET_FRACTION = 0.45;   // keep GPU well below thermal/battery knee
+  const SR_BUDGET_FRACTION = 0.85;   // u4k quality needs ~25 ms of a 33 ms frame at 360p (M1 Pro); the guard steps down
   const SR_BUDGET_STRIKES = 3;       // fast step-down before GPU queue backs up
 
   let settings = { ...DEFAULT_SETTINGS };
@@ -1353,7 +1352,9 @@
           return null;
         }
         const requiredFeatures = ['shader-f16', 'timestamp-query'].filter((f) => adapter.features.has(f));
-        const requiredLimits = { maxTextureDimension2D: adapter.limits.maxTextureDimension2D };
+        const requiredLimits = { maxTextureDimension2D: adapter.limits.maxTextureDimension2D,
+          // the SR 4K stage keeps 6x-sized feature buffers (133 MB at 640x360 in f16)
+          maxStorageBufferBindingSize: adapter.limits.maxStorageBufferBindingSize, maxBufferSize: adapter.limits.maxBufferSize };
         let device;
         try {
           device = await adapter.requestDevice({ requiredFeatures, requiredLimits });
@@ -2120,9 +2121,8 @@
 
     // Decide ML SR vs spatial fallback for this frame; creates runtime instances lazily.
     planUpscale(vw, vh, outW, outH) {
-      const content = settings.upscaleContent === 'anime' ? 'anime' : 'live';
       const wantTier = settings.upscaleQuality === 'fast' ? 'fast' : 'quality';
-      const cfgKey = `${content}|${wantTier}`;
+      const cfgKey = wantTier;
       if (cfgKey !== this.srCfgKey) {
         this.srCfgKey = cfgKey;
         this.resetSRGuard();
@@ -2134,14 +2134,17 @@
       if (tier === 'spatial') return spatial(this.srBudgetNote || 'spatial');
       const rt = G.__TRUEHDR_SR__;
       if (!rt || typeof rt.create !== 'function') return spatial('ML runtime not loaded');
-      const maxDim = gpuState.device.limits.maxTextureDimension2D;
-      if (2 * vw > maxDim || 2 * vh > maxDim) return spatial('source too large for SR');
-
-      // Single 2x AI pass + EASU/RCAS spatial completion in fsSR (avoids 5x compute energy of
-      // chaining a second 2x SR pass on 4x pixels).
+      // u4k-net: one x6 pass. Its cost scales with source pixels, so it only runs on ~360p-class sources;
+      // larger sources use the spatial EASU/RCAS path.
       const passes = 1;
-
-      const modelId = `tsr-${content}-${tier}`;
+      const modelId = `u4k-${tier}`;
+      let info = null;
+      try { info = (rt.listModels() || []).find((m) => m && m.id === modelId) || null; } catch (_) {}
+      if (!info) return spatial(`model ${modelId} not available`);
+      const maxDim = gpuState.device.limits.maxTextureDimension2D;
+      const sc = info.scale || 2;
+      if (sc * vw > maxDim || sc * vh > maxDim) return spatial('source too large for SR');
+      if (info.maxSourcePixels && vw * vh > info.maxSourcePixels) return spatial('source above SR size limit');
       const insts = this.ensureSRInstances(rt, modelId, passes);
       if (!insts) return spatial(this.srError || `loading ${modelId}`);
       return { mode: 'sr', sr: insts, model: modelId, fallback: this.srBudgetNote };
@@ -3559,7 +3562,7 @@
       const prevEnabled = settings.effectiveEnabled;
       const prevHdr = settings.effectiveHdr;
       const prevUp = settings.effectiveUpscale;
-      const prevSrCfg = `${settings.upscaleQuality}|${settings.upscaleContent}`;
+      const prevSrCfg = settings.upscaleQuality;
       const incoming = { ...DEFAULT_SETTINGS, ...(data.payload || {}) };
       // Legacy stored setting: upscaleMode 'off' meant upscaling disabled (the mode itself is ignored)
       if (incoming.upscaleMode === 'off' && (!data.payload || typeof data.payload.upscaleEnabled !== 'boolean')) {
@@ -3567,9 +3570,6 @@
       }
       if (incoming.upscaleQuality !== 'fast' && incoming.upscaleQuality !== 'quality') {
         incoming.upscaleQuality = DEFAULT_SETTINGS.upscaleQuality;
-      }
-      if (incoming.upscaleContent !== 'live' && incoming.upscaleContent !== 'anime') {
-        incoming.upscaleContent = DEFAULT_SETTINGS.upscaleContent;
       }
       if (!data.payload || typeof data.payload.effectiveHdr !== 'boolean') {
         incoming.effectiveHdr = Boolean(incoming.enabled && incoming.hdrEnabled);
@@ -3592,7 +3592,7 @@
       } else if (settings.effectiveImages) {
         for (const p of images.values()) p.requestRender();
       }
-      const srCfgChanged = prevSrCfg !== `${settings.upscaleQuality}|${settings.upscaleContent}`;
+      const srCfgChanged = prevSrCfg !== settings.upscaleQuality;
       const needsLayout = srCfgChanged || prevEnabled !== settings.effectiveEnabled || prevHdr !== settings.effectiveHdr || prevUp !== settings.effectiveUpscale;
       for (const inst of instances.values()) {
         if (srCfgChanged) inst.resetSRGuard();

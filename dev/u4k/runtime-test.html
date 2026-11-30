@@ -1,0 +1,42 @@
+<!doctype html><meta charset=utf-8><title>u4k runtime test</title><body style="font:13px monospace"><pre id=o>running…</pre>
+<!-- Serve the repo root (python3 -m http.server) and open /dev/u4k/runtime-test.html.
+     Parity of extension/sr-runtime.js vs PyTorch (training: train.py ref --k 63391 [--fast]) for quality/fast x f16/f32,
+     plus GPU ms/frame at 640x360. Pass: max error <= 2/255. -->
+<script src="../../extension/sr-models.js"></script><script src="../../extension/sr-runtime.js"></script>
+<script>
+(async () => {
+  const o = document.getElementById('o'), out = [], log = (s) => { out.push(s); o.textContent = out.join('\n'); };
+  try {
+    const ad = await navigator.gpu.requestAdapter();
+    const device = await ad.requestDevice({ requiredFeatures: ad.features.has('shader-f16') ? ['shader-f16'] : [],
+      requiredLimits: { maxStorageBufferBindingSize: ad.limits.maxStorageBufferBindingSize, maxBufferSize: ad.limits.maxBufferSize } });
+    const bm = async (u) => createImageBitmap(await (await fetch(u)).blob(), { colorSpaceConversion: 'none', premultiplyAlpha: 'none' });
+    const R = '../../training/runs/';
+    const [pv, cu] = await Promise.all([bm(R + 'par/prev.png'), bm(R + 'par/cur.png')]);
+    const tex = (b) => { const t = device.createTexture({ size: [b.width, b.height], format: 'rgba16float', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.RENDER_ATTACHMENT });
+      device.queue.copyExternalImageToTexture({ source: b }, { texture: t }, [b.width, b.height]); return t.createView(); };
+    const vp = tex(pv), vc = tex(cu), w = cu.width, h = cu.height;
+    for (const [tier, refName] of [['quality', 'ref_u4k_final2_63391.png'], ['fast', 'ref_u4k_final2_fast_63391.png']]) {
+      const rb = await bm(R + refName), c = new OffscreenCanvas(rb.width, rb.height), x = c.getContext('2d'); x.drawImage(rb, 0, 0);
+      const ref = x.getImageData(0, 0, rb.width, rb.height).data;
+      for (const f16 of [true, false]) {
+        const up = await globalThis.__TRUEHDR_SR__.create(device, { modelId: 'u4k-' + tier, useF16: f16 });
+        let enc = device.createCommandEncoder(); up.encode(enc, vp, w, h); const r = up.encode(enc, vc, w, h);
+        const bpr = r.width * 8, rbuf = device.createBuffer({ size: bpr * r.height, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
+        enc.copyTextureToBuffer({ texture: r.texture }, { buffer: rbuf, bytesPerRow: bpr }, [r.width, r.height]); device.queue.submit([enc.finish()]);
+        await rbuf.mapAsync(GPUMapMode.READ); const hv = new Uint16Array(rbuf.getMappedRange());
+        const half = (u) => { const e = (u >> 10) & 31, m = u & 1023; return e ? (1 + m / 1024) * 2 ** (e - 15) : m * 2 ** -24; };
+        let mx = 0, se = 0, n = 0;
+        for (let i = 0; i < ref.length; i++) { if ((i & 3) === 3) continue; const d = Math.abs(Math.round(half(hv[i]) * 255) - ref[i]); mx = Math.max(mx, d); se += d * d; n++; }
+        rbuf.unmap(); rbuf.destroy();
+        await device.queue.onSubmittedWorkDone(); const t0 = performance.now(), N = 20;
+        for (let i = 0; i < N; i++) { const e = device.createCommandEncoder(); up.encode(e, i & 1 ? vc : vp, w, h); device.queue.submit([e.finish()]); }
+        await device.queue.onSubmittedWorkDone();
+        log(`${tier} ${f16 ? 'f16' : 'f32'} ${r.width}x${r.height} 4Kstage=${up.fourKStage} maxErr=${mx} psnr=${(10 * Math.log10(65025 / (se / n))).toFixed(1)} ${((performance.now() - t0) / N).toFixed(1)}ms ${mx <= 2 ? 'PASS' : 'FAIL'}`);
+        up.destroy();
+      }
+    }
+  } catch (e) { log('ERR ' + e.message); }
+  log('DONE');
+})();
+</script>
