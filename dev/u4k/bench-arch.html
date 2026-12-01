@@ -1,0 +1,35 @@
+<!doctype html><meta charset=utf-8><title>u4k arch bench</title><body style="font:13px monospace"><pre id=o>running…</pre>
+<!-- ?models=<js>&os=<groups per invocation cap>: ms/frame for every model def at its band's typical source size. -->
+<script>
+const q = new URLSearchParams(location.search);
+delete globalThis.__TRUEHDR_SR__;  // the installed TrueHDR extension injects its own runtime into every page
+if (q.get('os')) globalThis.__U4K_OS_CAP__ = +q.get('os');
+if (q.get('px')) globalThis.__U4K_PX_CAP__ = +q.get('px');
+document.write(`<script src="${q.get('models')}?v=${Date.now()}"><\/script><script src="../../extension/sr-runtime.js?v=${Date.now()}"><\/script>`);
+</script>
+<script>
+(async () => {
+  const o = document.getElementById('o'), out = [], log = (s) => { out.push(s); o.textContent = out.join('\n'); };
+  window.__done = false;
+  try {
+    const ad = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' });
+    const device = await ad.requestDevice({ requiredFeatures: ad.features.has('shader-f16') ? ['shader-f16'] : [],
+      requiredLimits: { maxTextureDimension2D: ad.limits.maxTextureDimension2D, maxStorageBufferBindingSize: ad.limits.maxStorageBufferBindingSize, maxBufferSize: ad.limits.maxBufferSize } });
+    const SZ = { s6: [640, 360], s4: [854, 480], s3: [1280, 720], s2: [1920, 1080], s2h: [2560, 1440] };
+    for (const d of globalThis.__TRUEHDR_SR_MODELS__) {
+      const [w, h] = SZ[d.band];
+      const up = await globalThis.__TRUEHDR_SR__.create(device, { modelId: d.id, useF16: true });
+      const mk = () => device.createTexture({ size: [w, h], format: 'rgba16float', usage: GPUTextureUsage.TEXTURE_BINDING }).createView();
+      const v0 = mk(), v1 = mk();
+      for (let i = 0; i < 4; i++) { const e = device.createCommandEncoder(); up.encode(e, i & 1 ? v1 : v0, w, h); device.queue.submit([e.finish()]); }
+      await device.queue.onSubmittedWorkDone();
+      const t0 = performance.now(), N = 16;
+      for (let i = 0; i < N; i++) { const e = device.createCommandEncoder(); up.encode(e, i & 1 ? v1 : v0, w, h); device.queue.submit([e.finish()]); }
+      await device.queue.onSubmittedWorkDone();
+      log(`${d.id.padEnd(16)} ${w}x${h} macs/px=${String(d.macsPerPixel).padEnd(6)} ${((performance.now() - t0) / N).toFixed(2)} ms`);
+      up.destroy();
+    }
+  } catch (e) { log('ERR ' + e.message); }
+  log('DONE'); window.__done = true;
+})();
+</script>

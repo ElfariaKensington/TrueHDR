@@ -1,0 +1,51 @@
+<!doctype html><meta charset=utf-8><title>u4k per-pass profile</title><body style="font:13px monospace"><pre id=o>running…</pre>
+<!-- ?models=<js>[&px=&os=]: GPU ms per SR step (head, body..., last, out) via timestamp queries. -->
+<script>
+const q = new URLSearchParams(location.search);
+delete globalThis.__TRUEHDR_SR__;  // the installed TrueHDR extension injects its own runtime into every page
+if (q.get('os')) globalThis.__U4K_OS_CAP__ = +q.get('os');
+if (q.get('px')) globalThis.__U4K_PX_CAP__ = +q.get('px');
+document.write(`<script src="${q.get('models')}?v=${Date.now()}"><\/script><script src="../../extension/sr-runtime.js?v=${Date.now()}"><\/script>`);
+</script>
+<script>
+(async () => {
+  const o = document.getElementById('o'), out = [], log = (s) => { out.push(s); o.textContent = out.join('\n'); };
+  window.__done = false;
+  try {
+    const ad = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' });
+    if (!ad.features.has('timestamp-query')) throw new Error('no timestamp-query');
+    const device = await ad.requestDevice({ requiredFeatures: ['timestamp-query', ...(ad.features.has('shader-f16') ? ['shader-f16'] : [])],
+      requiredLimits: { maxTextureDimension2D: ad.limits.maxTextureDimension2D, maxStorageBufferBindingSize: ad.limits.maxStorageBufferBindingSize, maxBufferSize: ad.limits.maxBufferSize } });
+    const SZ = { s6: [640, 360], s4: [854, 480], s3: [1280, 720], s2: [1920, 1080], s2h: [2560, 1440] };
+    const only = q.get('only');
+    for (const d of globalThis.__TRUEHDR_SR_MODELS__) {
+      if (only && !d.id.includes(only)) continue;
+      const [w, h] = SZ[d.band];
+      const up = await globalThis.__TRUEHDR_SR__.create(device, { modelId: d.id, useF16: true });
+      const mk = () => device.createTexture({ size: [w, h], format: 'rgba16float', usage: GPUTextureUsage.TEXTURE_BINDING }).createView();
+      const v0 = mk(), v1 = mk();
+      for (let i = 0; i < 4; i++) { const e = device.createCommandEncoder(); up.encode(e, i & 1 ? v1 : v0, w, h); device.queue.submit([e.finish()]); }
+      await device.queue.onSubmittedWorkDone();
+      const qs = device.createQuerySet({ type: 'timestamp', count: 64 });
+      const rb = device.createBuffer({ size: 512, usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC });
+      const rd = device.createBuffer({ size: 512, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+      const acc = [];
+      for (let it = 0; it < 8; it++) {
+        globalThis.__U4K_PROFILE__ = { qs };
+        const e = device.createCommandEncoder(); up.encode(e, it & 1 ? v1 : v0, w, h);
+        const n = globalThis.__U4K_PROFILE__.steps; globalThis.__U4K_PROFILE__ = null;
+        e.resolveQuerySet(qs, 0, 2 * n, rb, 0); e.copyBufferToBuffer(rb, 0, rd, 0, 16 * n);
+        device.queue.submit([e.finish()]);
+        await rd.mapAsync(GPUMapMode.READ); const t = new BigInt64Array(rd.getMappedRange());
+        for (let i = 0; i < n; i++) { acc[i] = acc[i] || []; acc[i].push(Number(t[2 * i + 1] - t[2 * i]) / 1e6); }
+        rd.unmap();
+      }
+      const med = acc.map((xs) => xs.sort((a, b) => a - b)[xs.length >> 1]);
+      const tot = med.reduce((a, b) => a + b, 0);
+      log(`${d.id.padEnd(16)} total ${tot.toFixed(2)} ms | head ${med[0].toFixed(2)} | body ${med.slice(1, -1).map((x) => x.toFixed(2)).join(' ')} | out ${med[med.length - 1].toFixed(2)}`);
+      up.destroy(); qs.destroy();
+    }
+  } catch (e) { log('ERR ' + e.message); }
+  log('DONE'); window.__done = true;
+})();
+</script>
