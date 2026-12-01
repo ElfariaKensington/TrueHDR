@@ -663,14 +663,40 @@
       );
     }
 
+    fn catmullSR(vuv: vec2f, fdims: vec2f) -> vec3f {
+      let mxc = vec2i(fdims) - vec2i(1);
+      let p = vuv * fdims - vec2f(0.5);
+      let fp = floor(p);
+      let f = p - fp;
+      let ip = vec2i(fp);
+      let wx = crW(f.x);
+      let wy = crW(f.y);
+      var sum = vec3f(0.0);
+      for (var j = 0; j < 4; j = j + 1) {
+        let y = ip.y - 1 + j;
+        let row = wx.x * rcasTapRes(vec2i(ip.x - 1, y), mxc)
+                + wx.y * rcasTapRes(vec2i(ip.x,     y), mxc)
+                + wx.z * rcasTapRes(vec2i(ip.x + 1, y), mxc)
+                + wx.w * rcasTapRes(vec2i(ip.x + 2, y), mxc);
+        sum = sum + wy[j] * row;
+      }
+      let f0 = rcasTapRes(ip + vec2i(0, 0), mxc);
+      let f1 = rcasTapRes(ip + vec2i(1, 0), mxc);
+      let j0 = rcasTapRes(ip + vec2i(0, 1), mxc);
+      let k0 = rcasTapRes(ip + vec2i(1, 1), mxc);
+      let mn = min(min(f0, f1), min(j0, k0));
+      let mx = max(max(f0, f1), max(j0, k0));
+      return clamp(sum, mn, mx);
+    }
+
     fn resampleSR(vuv: vec2f) -> vec3f {
       let R = u.res.xy;
       let s = R / max(u.outp.xy, vec2f(1.0));
       let sharp = clamp(u.res.z, 0.0, 1.0);
       let invR = 1.0 / max(R, vec2f(1.0));
       let stepR = clamp(s, vec2f(0.5), vec2f(1.35)) * invR;
-      if (max(s.x, s.y) < 0.85) {
-        // Large post-SR magnification (e.g. 480p/720p -> 4K display):
+      if (max(s.x, s.y) < 0.96) {
+        // Post-SR magnification (e.g. 480p x4 = 3416x1920 -> 3840x2160):
         // directional 12-tap EASU contour reconstruction + RCAS 4K detail pop.
         let base = easuSR(vuv, R);
         let n = textureSampleLevel(resTex, samp, vuv + vec2f(0.0, -stepR.y), 0.0).rgb;
@@ -679,7 +705,17 @@
         let w = textureSampleLevel(resTex, samp, vuv + vec2f(-stepR.x, 0.0), 0.0).rgb;
         return rcasContrast(base, n, sb, e, w, sharp);
       }
-      // Near-1:1 or downsampled SR output: hardware bilinear + 4-neighbor RCAS (5 taps vs 20)
+      if (max(s.x, s.y) > 1.06) {
+        // Supersampled SR output (e.g. 1440p x2 = 5120x2880 -> 3840x2160):
+        // clamped Catmull-Rom bicubic downsample + RCAS detail preservation.
+        let base = catmullSR(vuv, R);
+        let n = textureSampleLevel(resTex, samp, vuv + vec2f(0.0, -stepR.y), 0.0).rgb;
+        let sb = textureSampleLevel(resTex, samp, vuv + vec2f(0.0,  stepR.y), 0.0).rgb;
+        let e = textureSampleLevel(resTex, samp, vuv + vec2f( stepR.x, 0.0), 0.0).rgb;
+        let w = textureSampleLevel(resTex, samp, vuv + vec2f(-stepR.x, 0.0), 0.0).rgb;
+        return rcasContrast(base, n, sb, e, w, sharp);
+      }
+      // Near-1:1 SR output (360p x6, 720p x3, 1080p x2): hardware sample + 4-neighbor RCAS
       let base = textureSampleLevel(resTex, samp, vuv, 0.0).rgb;
       let n = textureSampleLevel(resTex, samp, vuv + vec2f(0.0, -stepR.y), 0.0).rgb;
       let sb = textureSampleLevel(resTex, samp, vuv + vec2f(0.0,  stepR.y), 0.0).rgb;
@@ -1301,7 +1337,7 @@
   };
 
   const SR_TIERS = ['quality', 'fast', 'spatial'];
-  const SR_BUDGET_FRACTION = 0.85;   // u4k quality needs ~25 ms of a 33 ms frame at 360p (M1 Pro); the guard steps down
+  const SR_BUDGET_FRACTION = 0.92;   // keeps 360p-1440p on AI SR up to 60 fps before stepping quality -> fast -> spatial
   const SR_BUDGET_STRIKES = 3;       // fast step-down before GPU queue backs up
 
   let settings = { ...DEFAULT_SETTINGS };
@@ -2134,8 +2170,8 @@
       if (tier === 'spatial') return spatial(this.srBudgetNote || 'spatial');
       const rt = G.__TRUEHDR_SR__;
       if (!rt || typeof rt.create !== 'function') return spatial('ML runtime not loaded');
-      // u4k-net: one x6 pass. Its cost scales with source pixels, so it only runs on ~360p-class sources;
-      // larger sources use the spatial EASU/RCAS path.
+      // u4k-net multi-band temporal SR: selects x6 (360p), x4 (480p/540p), x3 (720p), or x2 (1080p/1440p)
+      // automatically by source resolution; above-1440p sources use the spatial EASU/RCAS path.
       const passes = 1;
       const modelId = `u4k-${tier}`;
       let info = null;
@@ -2202,7 +2238,29 @@
         this.overBudget = 0;
         return;
       }
-      const budget = SR_BUDGET_FRACTION * this.frameIntervalMs;
+      // Budget from the video's real frame rate: the render loop runs at display refresh and Chromium's currentTime
+      // advances every refresh, so frameIntervalMs reads ~16.7 ms for a 30 fps video and halved the budget.
+      const t = performance.now();
+      const q = typeof this.video.getVideoPlaybackQuality === 'function' ? this.video.getVideoPlaybackQuality() : null;
+      if (q && q.totalVideoFrames > 0) {
+        // Frames per second of MEDIA time (decode bursts after seeks / quality switches don't inflate it),
+        // converted to wall time by the playback rate.
+        const ct = this.video.currentTime;
+        if (!this.fpsProbe || ct < this.fpsProbe.ct) this.fpsProbe = { t, ct, n: q.totalVideoFrames };
+        else if (t - this.fpsProbe.t > 1000 && ct - this.fpsProbe.ct > 0.5) {
+          const fps = (q.totalVideoFrames - this.fpsProbe.n) / (ct - this.fpsProbe.ct);
+          const rate = this.video.playbackRate > 0 ? this.video.playbackRate : 1;
+          if (fps > 5 && fps < 250) this.mediaIntervalMs = 1000 / (fps * rate);
+          this.fpsProbe = { t, ct, n: q.totalVideoFrames };
+        }
+      }
+      if (!this.mediaIntervalMs && q && q.totalVideoFrames > 0) return; // ~1 s warm-up (also skips shader-compile spikes)
+      // Per model / resolution warm-up: the first frames after an SR (re)build include pipeline creation and
+      // shader compilation (measured 57-69 ms live vs 14-17 ms steady state), which demoted every quality tier.
+      const bkey = `${this.srModel}|${this.video.videoWidth}x${this.video.videoHeight}`;
+      if (bkey !== this.budgetKey) { this.budgetKey = bkey; this.budgetWarm = 45; this.gpuMs = null; this.overBudget = 0; return; }
+      if (this.budgetWarm > 0) { this.budgetWarm--; this.gpuMs = null; return; }
+      const budget = SR_BUDGET_FRACTION * Math.max(this.frameIntervalMs, this.mediaIntervalMs || 0);
       if (this.gpuMs > budget) {
         this.overBudget += ms > budget * 1.5 ? 2 : 1;
       } else {
@@ -2358,7 +2416,8 @@
       const srModel = plan.mode === 'sr' ? plan.model : null;
       const srFallback = plan.mode === 'sr' ? plan.fallback : (this.upscalingActive ? plan.fallback : null);
       this.srPasses = result.srPasses;
-      const sig = `${vw}x${vh}->${this.contentOutW}x${this.contentOutH}|${Boolean(settings.effectiveHdr)}|${this.upscalingActive}|${srModel}|${result.srPasses}|${srFallback}`;
+      this.srScale = result.srPasses > 0 && vw > 0 ? Math.round(result.resW / vw) : 0;
+      const sig = `${vw}x${vh}->${this.contentOutW}x${this.contentOutH}|${Boolean(settings.effectiveHdr)}|${this.upscalingActive}|${srModel}|${result.srPasses}|${this.srScale}|${srFallback}`;
       if (this.lastReportedSig !== sig || this.srModel !== srModel || this.srFallback !== srFallback) {
         this.srModel = srModel;
         this.srFallback = srFallback;
@@ -3349,6 +3408,7 @@
       let upscalingActive = false;
       let srModel = null;
       let srPasses = 0;
+      let srScale = 0;
       let srFallback = null;
       let gpuMs = null;
 
@@ -3366,6 +3426,7 @@
             upscalingActive = inst.upscalingActive;
             srModel = inst.upscalingActive ? inst.srModel : null;
             srPasses = inst.upscalingActive && inst.srModel ? inst.srPasses : 0;
+            srScale = inst.upscalingActive && inst.srModel ? (inst.srScale || 0) : 0;
             srFallback = inst.upscalingActive ? inst.srFallback : null;
             gpuMs = typeof inst.gpuMs === 'number' ? Math.round(inst.gpuMs * 100) / 100 : null;
           }
@@ -3399,6 +3460,7 @@
         upscalingActive,
         srModel,
         srPasses,
+        srScale,
         srFallback,
         gpuMs,
         effectiveImages: Boolean(settings.effectiveImages),

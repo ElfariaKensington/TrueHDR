@@ -152,7 +152,10 @@ function srDetail(status) {
   const parts = [];
   if (status.sourceRes && status.outputRes) parts.push(`${fmtRes(status.sourceRes)} → ${fmtRes(status.outputRes)}`);
   const passes = Number(status.srPasses);
-  const scale = Number.isFinite(passes) && passes > 0 ? `${2 ** passes}× ` : '';
+  const srScale = Number(status.srScale);
+  const scale = Number.isFinite(srScale) && srScale > 0
+    ? `${srScale}× `
+    : (Number.isFinite(passes) && passes > 0 ? `${2 ** passes}× ` : '');
   const model = typeof status.srModel === 'string' ? status.srModel : '';
   const tier = /fast/i.test(model) ? 'Fast'
     : /quality/i.test(model) ? 'Quality'

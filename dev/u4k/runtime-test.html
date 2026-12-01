@@ -1,42 +1,71 @@
 <!doctype html><meta charset=utf-8><title>u4k runtime test</title><body style="font:13px monospace"><pre id=o>running…</pre>
-<!-- Serve the repo root (python3 -m http.server) and open /dev/u4k/runtime-test.html.
-     Parity of extension/sr-runtime.js vs PyTorch (training: train.py ref --k 63391 [--fast]) for quality/fast x f16/f32,
-     plus GPU ms/frame at 640x360. Pass: max error <= 2/255. -->
-<script src="../../extension/sr-models.js"></script><script src="../../extension/sr-runtime.js"></script>
+<!-- Serve the repo root (python3 -m http.server) and open /dev/u4k/runtime-test.html[?models=<js>&ref=<dir>&bench=1].
+     Parity: WebGPU vs PyTorch reference PNGs from `train_v4.py ref` (max error <= 2/255) for every band x tier x f16/f32.
+     Bench: wall-clock ms/frame for 360p .. 1440p sources, both tiers. -->
+<script>
+const q = new URLSearchParams(location.search);
+delete globalThis.__TRUEHDR_SR__;  // the installed TrueHDR extension injects its own runtime into every page
+document.write(`<script src="${q.get('models') || '../../extension/sr-models.js'}"><\/script><script src="../../extension/sr-runtime.js?v=${Date.now()}"><\/script>`);
+</script>
 <script>
 (async () => {
   const o = document.getElementById('o'), out = [], log = (s) => { out.push(s); o.textContent = out.join('\n'); };
+  window.__done = false;
   try {
-    const ad = await navigator.gpu.requestAdapter();
-    const device = await ad.requestDevice({ requiredFeatures: ad.features.has('shader-f16') ? ['shader-f16'] : [],
-      requiredLimits: { maxStorageBufferBindingSize: ad.limits.maxStorageBufferBindingSize, maxBufferSize: ad.limits.maxBufferSize } });
+    const ad = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' });
+    const device = await ad.requestDevice({
+      requiredFeatures: ad.features.has('shader-f16') ? ['shader-f16'] : [],
+      requiredLimits: { maxTextureDimension2D: ad.limits.maxTextureDimension2D, maxStorageBufferBindingSize: ad.limits.maxStorageBufferBindingSize, maxBufferSize: ad.limits.maxBufferSize }
+    });
+    log(`f16=${device.features.has('shader-f16')}`);
+    const R = (q.get('ref') || '../../training/runs/v5final/ref') + '/';
     const bm = async (u) => createImageBitmap(await (await fetch(u)).blob(), { colorSpaceConversion: 'none', premultiplyAlpha: 'none' });
-    const R = '../../training/runs/';
-    const [pv, cu] = await Promise.all([bm(R + 'par/prev.png'), bm(R + 'par/cur.png')]);
-    const tex = (b) => { const t = device.createTexture({ size: [b.width, b.height], format: 'rgba16float', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.RENDER_ATTACHMENT });
-      device.queue.copyExternalImageToTexture({ source: b }, { texture: t }, [b.width, b.height]); return t.createView(); };
-    const vp = tex(pv), vc = tex(cu), w = cu.width, h = cu.height;
-    for (const [tier, refName] of [['quality', 'ref_u4k_final2_63391.png'], ['fast', 'ref_u4k_final2_fast_63391.png']]) {
-      const rb = await bm(R + refName), c = new OffscreenCanvas(rb.width, rb.height), x = c.getContext('2d'); x.drawImage(rb, 0, 0);
+    const tex = (b) => {
+      const t = device.createTexture({ size: [b.width, b.height], format: 'rgba16float', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.RENDER_ATTACHMENT });
+      device.queue.copyExternalImageToTexture({ source: b }, { texture: t }, [b.width, b.height]);
+      return t.createView();
+    };
+    const half = (u) => { const e = (u >> 10) & 31, m = u & 1023; return e ? (1 + m / 1024) * 2 ** (e - 15) : m * 2 ** -24; };
+    if (!q.get('bench')) for (const { tag } of await (await fetch(`${R}manifest.json?v=${Date.now()}`)).json()) {
+      const [band, tier] = tag.split('_');
+      const [pv, cu, rb] = await Promise.all([bm(`${R}${tag}_prv.png`), bm(`${R}${tag}_cur.png`), bm(`${R}${tag}_ref.png`)]);
+      const vp = tex(pv), vc = tex(cu), w = cu.width, h = cu.height;
+      const c = new OffscreenCanvas(rb.width, rb.height), x = c.getContext('2d');
+      x.drawImage(rb, 0, 0);
       const ref = x.getImageData(0, 0, rb.width, rb.height).data;
       for (const f16 of [true, false]) {
-        const up = await globalThis.__TRUEHDR_SR__.create(device, { modelId: 'u4k-' + tier, useF16: f16 });
-        let enc = device.createCommandEncoder(); up.encode(enc, vp, w, h); const r = up.encode(enc, vc, w, h);
-        const bpr = r.width * 8, rbuf = device.createBuffer({ size: bpr * r.height, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
-        enc.copyTextureToBuffer({ texture: r.texture }, { buffer: rbuf, bytesPerRow: bpr }, [r.width, r.height]); device.queue.submit([enc.finish()]);
-        await rbuf.mapAsync(GPUMapMode.READ); const hv = new Uint16Array(rbuf.getMappedRange());
-        const half = (u) => { const e = (u >> 10) & 31, m = u & 1023; return e ? (1 + m / 1024) * 2 ** (e - 15) : m * 2 ** -24; };
+        const up = await globalThis.__TRUEHDR_SR__.create(device, { modelId: `u4k-${band}-${tier}`, useF16: f16 });
+        const enc = device.createCommandEncoder(); up.encode(enc, vp, w, h); const r = up.encode(enc, vc, w, h);
+        const bpr = Math.ceil((r.width * 8) / 256) * 256, rbuf = device.createBuffer({ size: bpr * r.height, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
+        enc.copyTextureToBuffer({ texture: r.texture }, { buffer: rbuf, bytesPerRow: bpr }, [r.width, r.height]);
+        device.queue.submit([enc.finish()]);
+        await rbuf.mapAsync(GPUMapMode.READ);
+        const hv = new Uint16Array(rbuf.getMappedRange()), rowU16 = bpr / 2;
         let mx = 0, se = 0, n = 0;
-        for (let i = 0; i < ref.length; i++) { if ((i & 3) === 3) continue; const d = Math.abs(Math.round(half(hv[i]) * 255) - ref[i]); mx = Math.max(mx, d); se += d * d; n++; }
-        rbuf.unmap(); rbuf.destroy();
-        await device.queue.onSubmittedWorkDone(); const t0 = performance.now(), N = 20;
-        for (let i = 0; i < N; i++) { const e = device.createCommandEncoder(); up.encode(e, i & 1 ? vc : vp, w, h); device.queue.submit([e.finish()]); }
-        await device.queue.onSubmittedWorkDone();
-        log(`${tier} ${f16 ? 'f16' : 'f32'} ${r.width}x${r.height} 4Kstage=${up.fourKStage} maxErr=${mx} psnr=${(10 * Math.log10(65025 / (se / n))).toFixed(1)} ${((performance.now() - t0) / N).toFixed(1)}ms ${mx <= 2 ? 'PASS' : 'FAIL'}`);
-        up.destroy();
+        for (let y = 0; y < r.height; y++) for (let x0 = 0; x0 < r.width; x0++) for (let ch = 0; ch < 3; ch++) {
+          const d = Math.abs(Math.round(Math.min(1, Math.max(0, half(hv[y * rowU16 + x0 * 4 + ch]))) * 255) - ref[(y * r.width + x0) * 4 + ch]);
+          mx = Math.max(mx, d); se += d * d; n++;
+        }
+        rbuf.unmap(); rbuf.destroy(); up.destroy();
+        log(`${mx <= 2 ? 'PASS' : 'FAIL'} ${tag} ${f16 ? 'f16' : 'f32'} ${r.width}x${r.height} maxErr=${mx} psnr=${(10 * Math.log10(65025 / Math.max(se / n, 1e-9))).toFixed(1)}`);
       }
     }
+    for (const tier of ['quality', 'fast']) {
+      const up = await globalThis.__TRUEHDR_SR__.create(device, { modelId: `u4k-${tier}`, useF16: true });
+      for (const [w, h] of [[640, 360], [854, 480], [1280, 720], [1920, 1080], [2560, 1440]]) {
+        const v0 = device.createTexture({ size: [w, h], format: 'rgba16float', usage: GPUTextureUsage.TEXTURE_BINDING }).createView();
+        const v1 = device.createTexture({ size: [w, h], format: 'rgba16float', usage: GPUTextureUsage.TEXTURE_BINDING }).createView();
+        for (let i = 0; i < 4; i++) { const e = device.createCommandEncoder(); up.encode(e, i & 1 ? v1 : v0, w, h); device.queue.submit([e.finish()]); }
+        await device.queue.onSubmittedWorkDone();
+        const t0 = performance.now(), N = 20;
+        let r;
+        for (let i = 0; i < N; i++) { const e = device.createCommandEncoder(); r = up.encode(e, i & 1 ? v1 : v0, w, h); device.queue.submit([e.finish()]); }
+        await device.queue.onSubmittedWorkDone();
+        log(`bench ${tier} ${w}x${h} -> ${r.width}x${r.height} (${up.activeBand}) ${((performance.now() - t0) / N).toFixed(2)} ms/frame`);
+      }
+      up.destroy();
+    }
   } catch (e) { log('ERR ' + e.message); }
-  log('DONE');
+  log('DONE'); window.__done = true;
 })();
 </script>
